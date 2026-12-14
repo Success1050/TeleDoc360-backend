@@ -9,6 +9,7 @@ import {
     SchedulingConflictError
 } from "../services/schedulingAlgorithmService.js";
 import { transitionState } from "../services/appointmentFSMService.js";
+import { resolveActor, decideAppointmentAccess, sendIfDenied } from "../services/accessControl.js";
 import { validatePatientReputationForSlot, validateDoctorApproval } from "../services/reputationIncentiveService.js";
 import { sendAppointmentConfirmation } from "../services/emailService.js";
 
@@ -360,6 +361,8 @@ export const getAppointmentById = async (req, res) => {
         if (!appointment) {
             return res.status(404).json({ message: "Appointment not found" });
         }
+        // Only the appointment's patient, its assigned doctor, or an admin.
+        if (sendIfDenied(res, decideAppointmentAccess(await resolveActor(req.user), appointment))) return;
 
         res.json({ appointment });
     } catch (error) {
@@ -381,8 +384,7 @@ export const transitionAppointmentStatus = async (req, res) => {
         const updated = await transitionState({
             appointmentId: id,
             targetState,
-            actorRole: req.user.role,
-            actorId: req.user.id,
+            user: req.user,
             reason
         });
 
@@ -392,7 +394,7 @@ export const transitionAppointmentStatus = async (req, res) => {
         });
     } catch (error) {
         console.error("Transition State Error:", error);
-        res.status(400).json({ message: error.message });
+        res.status(error.status || 400).json({ message: error.message, code: error.code });
     }
 };
 
@@ -405,8 +407,7 @@ export const cancelAppointment = async (req, res) => {
         const updated = await transitionState({
             appointmentId: id,
             targetState: "CANCELLED",
-            actorRole: req.user.role,
-            actorId: req.user.id,
+            user: req.user,
             reason: reason || "User requested cancellation"
         });
 
@@ -416,7 +417,7 @@ export const cancelAppointment = async (req, res) => {
         });
     } catch (error) {
         console.error("Cancel Appointment Error:", error);
-        res.status(400).json({ message: error.message });
+        res.status(error.status || 400).json({ message: error.message, code: error.code });
     }
 };
 
