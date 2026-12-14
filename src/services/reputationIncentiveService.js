@@ -5,6 +5,8 @@ import { prisma } from "../config/db.js";
  */
 
 // 1. Peak-Hour Verification for Patient Booking
+// Only a missing score (null/undefined) defaults to 100; a real score of 0
+// must stay 0, otherwise the lowest-reputation patients bypass this gate.
 export const validatePatientReputationForSlot = (patient, appointmentTimeStr) => {
     // Peak hours: 09:00 - 11:00 and 14:00 - 16:00
     if (!appointmentTimeStr) return { allowed: true };
@@ -13,10 +15,10 @@ export const validatePatientReputationForSlot = (patient, appointmentTimeStr) =>
     const isPeakHour = (hours >= 9 && hours < 11) || (hours >= 14 && hours < 16);
 
     const minReputationForPeak = 50.0;
-    if (isPeakHour && (patient.reputationScore || 100) < minReputationForPeak) {
+    if (isPeakHour && (patient.reputationScore ?? 100) < minReputationForPeak) {
         return {
             allowed: false,
-            message: `Peak-hour slots (${appointmentTimeStr}) require a reputation score of at least ${minReputationForPeak}. Your current score is ${patient.reputationScore}. Please select an off-peak slot or attend upcoming consultations to rebuild reputation.`
+            message: `Peak-hour slots (${appointmentTimeStr}) require a reputation score of at least ${minReputationForPeak}. Your current score is ${patient.reputationScore ?? 100}. Please select an off-peak slot or attend upcoming consultations to rebuild reputation.`
         };
     }
 
@@ -43,7 +45,7 @@ export const handlePatientAppointmentCompletion = async (patientId, attended = t
         // Attendance points: Base 15 points
         const newRewardPoints = (patient.rewardPoints || 0) + 15;
         // Boost reputation slightly (up to 100 max)
-        const newReputation = Math.min((patient.reputationScore || 100) + 2.5, 100);
+        const newReputation = Math.min((patient.reputationScore ?? 100) + 2.5, 100);
 
         // Update attendance rate
         const totalAppointments = (await prisma.appointment.count({ where: { patientId } })) || 1;
@@ -62,7 +64,7 @@ export const handlePatientAppointmentCompletion = async (patientId, attended = t
         // No-Show penalty
         const missed = (patient.missedAppointments || 0) + 1;
         // Significant reputation drop on unexcused absence
-        const newReputation = Math.max((patient.reputationScore || 100) - 15.0, 0);
+        const newReputation = Math.max((patient.reputationScore ?? 100) - 15.0, 0);
 
         const totalAppointments = (await prisma.appointment.count({ where: { patientId } })) || 1;
         const newAttendanceRate = Math.max(0, Math.min(100, ((totalAppointments - missed) / totalAppointments) * 100));
@@ -85,7 +87,7 @@ export const handleDoctorAppointmentCompletion = async (doctorId, consultationDu
 
     // Doctor receives 20 incentive reward points per completed consultation
     const newRewardPoints = (doctor.rewardPoints || 0) + 20;
-    const newReputation = Math.min((doctor.reputationScore || 100) + 1.5, 100);
+    const newReputation = Math.min((doctor.reputationScore ?? 100) + 1.5, 100);
 
     await prisma.doctor.update({
         where: { id: doctorId },

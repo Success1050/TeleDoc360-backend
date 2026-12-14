@@ -4,10 +4,13 @@ import {
     calculateDoctorWorkloadIndex,
     computePriorityScore,
     checkOverlappingAppointments,
-    suggestAlternativeSlots
+    suggestAlternativeSlots,
+    createAppointmentAtomically,
+    SchedulingConflictError
 } from "../services/schedulingAlgorithmService.js";
 import { transitionState } from "../services/appointmentFSMService.js";
-import { validatePatientReputationForSlot } from "../services/reputationIncentiveService.js";
+import { resolveActor, decideAppointmentAccess, sendIfDenied } from "../services/accessControl.js";
+import { validatePatientReputationForSlot, validateDoctorApproval } from "../services/reputationIncentiveService.js";
 import { sendAppointmentConfirmation } from "../services/emailService.js";
 
 /**
@@ -65,11 +68,29 @@ export const createAppointment = async (req, res) => {
         if (!patient) return res.status(404).json({ message: "Patient not found" });
         if (!doctor) return res.status(404).json({ message: "Doctor not found" });
 
+        // Booking eligibility: only verified doctors who accept bookings.
+        const approval = validateDoctorApproval(doctor);
+        if (!approval.allowed) {
+            return res.status(403).json({ message: approval.message });
+        }
+        if (doctor.isAvailableForBooking === false) {
+            return res.status(403).json({ message: "This doctor is not currently accepting new bookings." });
+        }
+
+        const durationMinutes = parseInt(duration, 10);
+        if (!Number.isInteger(durationMinutes) || durationMinutes < 5 || durationMinutes > 240) {
+            return res.status(400).json({ message: "duration must be an integer between 5 and 240 minutes" });
+        }
+
         // A. Reputation-Aware Access Control (Section 3.C.5):
         // Low-reputation patients cannot book peak-hour slots
         const timeString = typeof appointmentTime === "string" && appointmentTime.includes("T")
             ? new Date(appointmentTime).toTimeString().slice(0, 5)
             : appointmentTime.toString().slice(0, 5);
+
+        if (!/^\d{2}:\d{2}$/.test(timeString)) {
+            return res.status(400).json({ message: "appointmentTime must be HH:MM or an ISO date-time" });
+        }
 
         const repCheck = validatePatientReputationForSlot(patient, timeString);
         if (!repCheck.allowed) {
@@ -79,18 +100,31 @@ export const createAppointment = async (req, res) => {
             });
         }
 
-        // Combine date and time
-        const targetDateTime = new Date(`${appointmentDate.split("T")[0]}T${timeString}:00`);
+        // Combine date and time (UTC, consistent with availability slot strings)
+        const dateOnly = appointmentDate.split("T")[0];
+        const targetDateTime = new Date(`${dateOnly}T${timeString}:00.000Z`);
+        if (Number.isNaN(targetDateTime.getTime())) {
+            return res.status(400).json({ message: "appointmentDate must be YYYY-MM-DD" });
+        }
 
-        // B. Check for Double-Booking / Overlapping Appointments
-        const overlapCheck = await checkOverlappingAppointments(doctorId, patientId, targetDateTime, duration);
-        if (overlapCheck.conflict) {
-            const alternativeSlots = await suggestAlternativeSlots(doctorId, appointmentDate, duration);
+        const respondWithConflict = async (conflict) => {
+            const alternativeSlots = await suggestAlternativeSlots(doctorId, dateOnly, durationMinutes, {
+                patientId,
+                requestedStart: targetDateTime
+            });
             return res.status(409).json({
-                message: overlapCheck.reason || "The requested time slot conflicts with an existing appointment.",
+                message: conflict.reason || "The requested time slot conflicts with an existing appointment.",
                 conflict: true,
+                conflictWith: conflict.party,
                 suggestedAlternativeSlots: alternativeSlots
             });
+        };
+
+        // B. Fast-path conflict check (no locks). Rejects the common case early;
+        // correctness under concurrency is guaranteed by the re-check in step F.
+        const overlapCheck = await checkOverlappingAppointments(doctorId, patientId, targetDateTime, durationMinutes);
+        if (overlapCheck.conflict) {
+            return respondWithConflict(overlapCheck);
         }
 
         // C. Calculate Dynamic Patient Risk Score (Section 3.C.4)
@@ -109,14 +143,24 @@ export const createAppointment = async (req, res) => {
         });
 
         // F. Commit Appointment Transaction
-        const appointment = await prisma.$transaction(async (tx) => {
+        // Lock doctor + patient schedules, then re-check overlaps inside the
+        // transaction so two concurrent requests for the same interval cannot
+        // both pass the check before either one writes.
+        let appointment;
+        try {
+          appointment = await createAppointmentAtomically(prisma, {
+            doctorId,
+            patientId,
+            startDateTime: targetDateTime,
+            durationMinutes,
+            create: async (tx) => {
             const created = await tx.appointment.create({
                 data: {
                     patientId,
                     doctorId,
-                    appointmentDate: new Date(appointmentDate),
+                    appointmentDate: new Date(`${dateOnly}T00:00:00.000Z`),
                     appointmentTime: targetDateTime,
-                    duration: parseInt(duration),
+                    duration: durationMinutes,
                     type,
                     urgencyLevel,
                     priorityScore,
@@ -159,7 +203,14 @@ export const createAppointment = async (req, res) => {
             });
 
             return created;
-        });
+            }
+          });
+        } catch (txError) {
+            if (txError instanceof SchedulingConflictError) {
+                return respondWithConflict(txError.conflict);
+            }
+            throw txError;
+        }
 
         // G. Trigger Notification Workflow
         try {
@@ -215,7 +266,8 @@ export const getMyAppointments = async (req, res) => {
                 take: parseInt(limit),
                 orderBy: [
                     { priorityScore: "desc" },
-                    { appointmentDate: "desc" }
+                    { createdAt: "asc" }, // tie-breaker: earlier request first
+                    { id: "asc" }         // total order for full determinism
                 ],
                 include: {
                     doctor: {
@@ -309,6 +361,8 @@ export const getAppointmentById = async (req, res) => {
         if (!appointment) {
             return res.status(404).json({ message: "Appointment not found" });
         }
+        // Only the appointment's patient, its assigned doctor, or an admin.
+        if (sendIfDenied(res, decideAppointmentAccess(await resolveActor(req.user), appointment))) return;
 
         res.json({ appointment });
     } catch (error) {
@@ -330,8 +384,7 @@ export const transitionAppointmentStatus = async (req, res) => {
         const updated = await transitionState({
             appointmentId: id,
             targetState,
-            actorRole: req.user.role,
-            actorId: req.user.id,
+            user: req.user,
             reason
         });
 
@@ -341,7 +394,7 @@ export const transitionAppointmentStatus = async (req, res) => {
         });
     } catch (error) {
         console.error("Transition State Error:", error);
-        res.status(400).json({ message: error.message });
+        res.status(error.status || 400).json({ message: error.message, code: error.code });
     }
 };
 
@@ -354,8 +407,7 @@ export const cancelAppointment = async (req, res) => {
         const updated = await transitionState({
             appointmentId: id,
             targetState: "CANCELLED",
-            actorRole: req.user.role,
-            actorId: req.user.id,
+            user: req.user,
             reason: reason || "User requested cancellation"
         });
 
@@ -365,7 +417,7 @@ export const cancelAppointment = async (req, res) => {
         });
     } catch (error) {
         console.error("Cancel Appointment Error:", error);
-        res.status(400).json({ message: error.message });
+        res.status(error.status || 400).json({ message: error.message, code: error.code });
     }
 };
 
@@ -379,7 +431,9 @@ export const getDoctorSuggestedSlots = async (req, res) => {
             return res.status(400).json({ message: "date query parameter (YYYY-MM-DD) is required" });
         }
 
-        const suggestions = await suggestAlternativeSlots(doctorId, date, parseInt(duration));
+        const suggestions = await suggestAlternativeSlots(doctorId, date, parseInt(duration), {
+            requestedStart: req.query.time ? new Date(`${date}T${req.query.time}:00.000Z`) : null
+        });
         res.json({ suggestedSlots: suggestions });
     } catch (error) {
         console.error("Suggested Slots Error:", error);

@@ -1,0 +1,414 @@
+{
+  "environment": {
+    "date": "2026-12-14T11:48:19.714Z",
+    "node": "v24.21.0",
+    "v8": "13.6.233.17-node.53",
+    "platform": "Windows_NT 10.0.19045 (x64)",
+    "cpu": "Intel(R) Core(TM) i5-3437U CPU @ 1.90GHz",
+    "cores": 4,
+    "memoryGB": 12,
+    "method": {
+      "warmup": 5,
+      "minReps": 15,
+      "maxReps": 2000,
+      "minTotalMs": 150,
+      "statistic": "median"
+    }
+  },
+  "results": [
+    {
+      "id": "conflict",
+      "label": "Conflict detection (linear scan, worst case: no clash)",
+      "param": "A = appointments loaded for the doctor or patient",
+      "expected": "O(A)",
+      "sizes": [
+        100,
+        250,
+        500,
+        1000,
+        2500,
+        5000,
+        10000
+      ],
+      "points": [
+        {
+          "n": 100,
+          "reps": 2000,
+          "medianMs": 0.0013,
+          "p95Ms": 0.0132,
+          "minMs": 0.0008
+        },
+        {
+          "n": 250,
+          "reps": 2000,
+          "medianMs": 0.0023,
+          "p95Ms": 0.0028,
+          "minMs": 0.0015
+        },
+        {
+          "n": 500,
+          "reps": 2000,
+          "medianMs": 0.0044,
+          "p95Ms": 0.02,
+          "minMs": 0.0031
+        },
+        {
+          "n": 1000,
+          "reps": 2000,
+          "medianMs": 0.0099,
+          "p95Ms": 0.0259,
+          "minMs": 0.0083
+        },
+        {
+          "n": 2500,
+          "reps": 2000,
+          "medianMs": 0.0237,
+          "p95Ms": 0.0502,
+          "minMs": 0.0187
+        },
+        {
+          "n": 5000,
+          "reps": 2000,
+          "medianMs": 0.0376,
+          "p95Ms": 0.0637,
+          "minMs": 0.0213
+        },
+        {
+          "n": 10000,
+          "reps": 812,
+          "medianMs": 0.1078,
+          "p95Ms": 0.3943,
+          "minMs": 0.0573
+        }
+      ],
+      "empiricalExponent": 0.96
+    },
+    {
+      "id": "alternatives",
+      "label": "Alternative slots: merge + sweep + bounded heap (production)",
+      "param": "B = busy intervals (W = B/12 availability windows)",
+      "expected": "O(W log W + B log B + S log K)",
+      "sizes": [
+        100,
+        250,
+        500,
+        1000,
+        2500,
+        5000,
+        10000
+      ],
+      "points": [
+        {
+          "n": 100,
+          "reps": 2000,
+          "medianMs": 0.0398,
+          "p95Ms": 0.1326,
+          "minMs": 0.0296
+        },
+        {
+          "n": 250,
+          "reps": 1295,
+          "medianMs": 0.087,
+          "p95Ms": 0.1581,
+          "minMs": 0.0783
+        },
+        {
+          "n": 500,
+          "reps": 457,
+          "medianMs": 0.2235,
+          "p95Ms": 0.5973,
+          "minMs": 0.1801
+        },
+        {
+          "n": 1000,
+          "reps": 266,
+          "medianMs": 0.4336,
+          "p95Ms": 0.8883,
+          "minMs": 0.3995
+        },
+        {
+          "n": 2500,
+          "reps": 99,
+          "medianMs": 1.2016,
+          "p95Ms": 4.4764,
+          "minMs": 1.1149
+        },
+        {
+          "n": 5000,
+          "reps": 45,
+          "medianMs": 2.6692,
+          "p95Ms": 7.5144,
+          "minMs": 2.4538
+        },
+        {
+          "n": 10000,
+          "reps": 17,
+          "medianMs": 7.351,
+          "p95Ms": 23.897,
+          "minMs": 5.6797
+        }
+      ],
+      "empiricalExponent": 1.13
+    },
+    {
+      "id": "alternatives_naive",
+      "label": "Alternative slots: grid × busy scan + full sort (baseline)",
+      "param": "B = busy intervals (W = B/12 availability windows)",
+      "expected": "O(G·B + G log G)",
+      "sizes": [
+        100,
+        250,
+        500,
+        1000,
+        2500,
+        5000
+      ],
+      "points": [
+        {
+          "n": 100,
+          "reps": 1214,
+          "medianMs": 0.0789,
+          "p95Ms": 0.2505,
+          "minMs": 0.0779
+        },
+        {
+          "n": 250,
+          "reps": 284,
+          "medianMs": 0.4226,
+          "p95Ms": 0.8666,
+          "minMs": 0.3924
+        },
+        {
+          "n": 500,
+          "reps": 79,
+          "medianMs": 1.6215,
+          "p95Ms": 5.0694,
+          "minMs": 1.4886
+        },
+        {
+          "n": 1000,
+          "reps": 19,
+          "medianMs": 6.8365,
+          "p95Ms": 12.8658,
+          "minMs": 6.5338
+        },
+        {
+          "n": 2500,
+          "reps": 15,
+          "medianMs": 57.3421,
+          "p95Ms": 65.9424,
+          "minMs": 53.591
+        },
+        {
+          "n": 5000,
+          "reps": 15,
+          "medianMs": 283.9546,
+          "p95Ms": 702.6618,
+          "minMs": 247.4235
+        }
+      ],
+      "empiricalExponent": 2.1
+    },
+    {
+      "id": "medication",
+      "label": "Medication safety gate + ranking",
+      "param": "N = candidate medications",
+      "expected": "O(N·L + N log N)",
+      "sizes": [
+        100,
+        250,
+        500,
+        1000,
+        2500,
+        5000,
+        10000
+      ],
+      "points": [
+        {
+          "n": 100,
+          "reps": 20,
+          "medianMs": 5.7184,
+          "p95Ms": 15.4228,
+          "minMs": 3.9503
+        },
+        {
+          "n": 250,
+          "reps": 15,
+          "medianMs": 10.1316,
+          "p95Ms": 19.1711,
+          "minMs": 6.5078
+        },
+        {
+          "n": 500,
+          "reps": 15,
+          "medianMs": 18.3128,
+          "p95Ms": 27.446,
+          "minMs": 13.4036
+        },
+        {
+          "n": 1000,
+          "reps": 15,
+          "medianMs": 34.6638,
+          "p95Ms": 66.3851,
+          "minMs": 28.8415
+        },
+        {
+          "n": 2500,
+          "reps": 15,
+          "medianMs": 82.3058,
+          "p95Ms": 96.0406,
+          "minMs": 73.2961
+        },
+        {
+          "n": 5000,
+          "reps": 15,
+          "medianMs": 172.4254,
+          "p95Ms": 237.3834,
+          "minMs": 158.1935
+        },
+        {
+          "n": 10000,
+          "reps": 15,
+          "medianMs": 347.767,
+          "p95Ms": 449.8486,
+          "minMs": 333.2345
+        }
+      ],
+      "empiricalExponent": 0.91
+    },
+    {
+      "id": "risk",
+      "label": "Risk factors + score (diagnosis de-duplication)",
+      "param": "D = medical-record diagnoses",
+      "expected": "O(D)",
+      "sizes": [
+        100,
+        250,
+        500,
+        1000,
+        2500,
+        5000,
+        10000
+      ],
+      "points": [
+        {
+          "n": 100,
+          "reps": 2000,
+          "medianMs": 0.0181,
+          "p95Ms": 0.0337,
+          "minMs": 0.0165
+        },
+        {
+          "n": 250,
+          "reps": 2000,
+          "medianMs": 0.0438,
+          "p95Ms": 0.0762,
+          "minMs": 0.0404
+        },
+        {
+          "n": 500,
+          "reps": 1329,
+          "medianMs": 0.0898,
+          "p95Ms": 0.1607,
+          "minMs": 0.0817
+        },
+        {
+          "n": 1000,
+          "reps": 714,
+          "medianMs": 0.1753,
+          "p95Ms": 0.2493,
+          "minMs": 0.1668
+        },
+        {
+          "n": 2500,
+          "reps": 237,
+          "medianMs": 0.493,
+          "p95Ms": 0.9054,
+          "minMs": 0.4382
+        },
+        {
+          "n": 5000,
+          "reps": 109,
+          "medianMs": 1.0639,
+          "p95Ms": 4.3099,
+          "minMs": 0.9513
+        },
+        {
+          "n": 10000,
+          "reps": 56,
+          "medianMs": 2.2056,
+          "p95Ms": 6.3518,
+          "minMs": 1.9673
+        }
+      ],
+      "empiricalExponent": 1.05
+    },
+    {
+      "id": "fsm",
+      "label": "FSM guard (validateTransition), batch of n decisions",
+      "param": "n = transition requests in the batch (each decision O(1))",
+      "expected": "O(1) per decision → O(n) per batch",
+      "sizes": [
+        100,
+        250,
+        500,
+        1000,
+        2500,
+        5000,
+        10000
+      ],
+      "points": [
+        {
+          "n": 100,
+          "reps": 2000,
+          "medianMs": 0.0121,
+          "p95Ms": 0.0213,
+          "minMs": 0.0111
+        },
+        {
+          "n": 250,
+          "reps": 2000,
+          "medianMs": 0.0303,
+          "p95Ms": 0.0577,
+          "minMs": 0.0281
+        },
+        {
+          "n": 500,
+          "reps": 2000,
+          "medianMs": 0.0565,
+          "p95Ms": 0.0851,
+          "minMs": 0.0562
+        },
+        {
+          "n": 1000,
+          "reps": 787,
+          "medianMs": 0.1386,
+          "p95Ms": 0.2539,
+          "minMs": 0.114
+        },
+        {
+          "n": 2500,
+          "reps": 272,
+          "medianMs": 0.3303,
+          "p95Ms": 1.0688,
+          "minMs": 0.3045
+        },
+        {
+          "n": 5000,
+          "reps": 203,
+          "medianMs": 0.6116,
+          "p95Ms": 1.2148,
+          "minMs": 0.6098
+        },
+        {
+          "n": 10000,
+          "reps": 105,
+          "medianMs": 1.2034,
+          "p95Ms": 3.4532,
+          "minMs": 1.1362
+        }
+      ],
+      "empiricalExponent": 1.01
+    }
+  ]
+}

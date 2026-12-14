@@ -1,6 +1,7 @@
 import OpenAI from "openai/index.js";
 import { prisma } from "../config/db.js";
 import dotenv from "dotenv";
+import { filterAndRankMedications, validateCandidates } from "./medicationSafety.js";
 
 dotenv.config();
 
@@ -14,6 +15,8 @@ const getOpenAIClient = () => {
  * AI Recommendation Workflow with Custom Ranking (Section 3.C.3)
  * Formula: CompositeScore = (0.4 * SafetyScore) + (0.35 * SuitabilityScore) + (0.25 * AvailabilityScore)
  */
+export { getRuleBasedFallback };
+
 export const getAIClinicalRecommendations = async ({
     patientId,
     diagnosis,
@@ -23,17 +26,21 @@ export const getAIClinicalRecommendations = async ({
 }) => {
     // 1. Fetch Patient Allergies and Medical History to cross-reference
     let patientAllergies = [];
+    let patientConditions = [];
     if (patientId) {
-        const allergies = await prisma.allergy.findMany({
-            where: { patientId }
-        });
-        patientAllergies = allergies.map(a => a.allergen.toLowerCase().trim());
+        const [allergies, records] = await Promise.all([
+            prisma.allergy.findMany({ where: { patientId }, select: { allergen: true } }),
+            prisma.medicalRecord.findMany({ where: { patientId }, select: { diagnosis: true } })
+        ]);
+        patientAllergies = allergies.map(a => a.allergen.trim()).filter(Boolean);
+        patientConditions = [...new Set(records.map(r => r.diagnosis?.trim()).filter(Boolean))];
     }
 
     const symptomsList = Array.isArray(symptoms) ? symptoms : [symptoms];
     const openai = getOpenAIClient();
 
     let rawRecommendations = [];
+    let source = "RULE_BASED_FALLBACK";
     let modelVersion = "TeleDoc-RuleBased-v1.0";
     let confidence = 0.85;
 
@@ -84,9 +91,16 @@ Return ONLY valid JSON matching this structure:
             });
 
             const parsed = JSON.parse(completion.choices[0].message.content);
-            rawRecommendations = parsed.recommendations || [];
+            // Model output is untrusted: if nothing usable survives validation,
+            // fall back to the deterministic rule engine.
+            if (validateCandidates(parsed?.recommendations).valid.length === 0) {
+                throw new Error("model returned no valid recommendations");
+            }
+            rawRecommendations = parsed.recommendations;
+            source = "OPENAI";
             modelVersion = completion.model || "gpt-4o-mini";
-            confidence = parsed.confidence || 0.90;
+            const c = Number(parsed.confidence);
+            confidence = Number.isFinite(c) && c >= 0 && c <= 1 ? c : 0.90;
         } catch (apiError) {
             console.warn("OpenAI API call failed, activating robust rule-based fallback:", apiError.message);
             rawRecommendations = getRuleBasedFallback(diagnosis, symptomsList);
@@ -96,49 +110,16 @@ Return ONLY valid JSON matching this structure:
         rawRecommendations = getRuleBasedFallback(diagnosis, symptomsList);
     }
 
-    // 3. Multi-Stage Filtering Pipeline (Proposal Section 3.C.3):
-    // Stage A: Filter against patient allergy list
-    // Stage B: Remove contraindicated combinations
-    // Stage C: Compute Composite Ranking Score
-    const scoredRecommendations = [];
-
-    for (const item of rawRecommendations) {
-        const medNameLower = item.medication.toLowerCase();
-
-        // Check Allergy Conflict
-        const hasAllergyConflict = patientAllergies.some(allergen =>
-            medNameLower.includes(allergen) || allergen.includes(medNameLower)
-        );
-
-        if (hasAllergyConflict) {
-            // Drop medication completely to preserve safety
-            console.log(`[Safety Filter] Filtered out '${item.medication}' due to patient allergy conflict.`);
-            continue;
-        }
-
-        const safetyScore = Math.min(Math.max(Number(item.safetyScore) || 75, 10), 100);
-        const suitabilityScore = Math.min(Math.max(Number(item.suitabilityScore) || 75, 10), 100);
-        const availabilityScore = Math.min(Math.max(Number(item.availabilityScore) || 80, 10), 100);
-
-        // Ranking Formula: CompositeScore = (0.4 * Safety) + (0.35 * Suitability) + (0.25 * Availability)
-        const compositeScore = parseFloat(
-            ((0.40 * safetyScore) + (0.35 * suitabilityScore) + (0.25 * availabilityScore)).toFixed(2)
-        );
-
-        scoredRecommendations.push({
-            medication: item.medication,
-            dosage: item.dosage,
-            reasoning: item.reasoning,
-            contraindications: item.contraindications || [],
-            safetyScore,
-            suitabilityScore,
-            availabilityScore,
-            compositeScore
-        });
+    // 3. Multi-stage safety filter and ranking (see medicationSafety.js):
+    //    validate -> resolve concepts -> hard allergy/contraindication gate
+    //    -> class cross-reactivity caution -> composite score -> sort.
+    const { ranked: scoredRecommendations, excluded, rejected } = filterAndRankMedications(rawRecommendations, {
+        allergens: patientAllergies,
+        conditions: patientConditions
+    });
+    for (const e of excluded) {
+        console.log(`[Safety Filter] Excluded '${e.medication}': ${e.reason}`);
     }
-
-    // Sort descending by Composite Score
-    scoredRecommendations.sort((a, b) => b.compositeScore - a.compositeScore);
 
     // 4. Persist AI recommendation record in database for audit compliance
     const contraindicationsCombined = scoredRecommendations.flatMap(r => r.contraindications || []);
@@ -165,8 +146,13 @@ Return ONLY valid JSON matching this structure:
         diagnosis,
         modelVersion,
         confidence,
+        source,
         patientAllergiesChecked: patientAllergies,
-        rankedRecommendations: scoredRecommendations
+        patientConditionsChecked: patientConditions,
+        rankedRecommendations: scoredRecommendations,
+        excludedForSafety: excluded,
+        rejectedAsInvalid: rejected.map(r => r.reason),
+        disclaimer: "Decision support only. Recommendations must be reviewed by the treating licensed physician; this output is not clinically validated."
     };
 };
 

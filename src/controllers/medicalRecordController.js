@@ -1,4 +1,5 @@
 import { prisma } from "../config/db.js";
+import { authorizePatientAccess, decideClinicalWriter, sendIfDenied } from "../services/accessControl.js";
 
 // ============================================
 // MEDICAL RECORDS & CONSULTATION NOTES
@@ -14,6 +15,7 @@ export const createMedicalRecord = async (req, res) => {
         if (!doctor) {
             return res.status(403).json({ message: "Only doctors can record medical consultations" });
         }
+        if (sendIfDenied(res, decideClinicalWriter({ role: "DOCTOR", doctorId: doctor.id, doctorApproved: doctor.isApproved }))) return;
 
         const {
             patientId,
@@ -98,15 +100,8 @@ export const getPatientMedicalRecords = async (req, res) => {
     try {
         const { patientId } = req.params;
 
-        // Security ownership check
-        if (req.user.role === "PATIENT") {
-            const currentPatient = await prisma.patient.findUnique({
-                where: { userId: req.user.id }
-            });
-            if (!currentPatient || currentPatient.id !== patientId) {
-                return res.status(403).json({ message: "Unauthorized access to patient records" });
-            }
-        }
+        // Ownership / care-relationship check (see services/accessControl.js)
+        if (sendIfDenied(res, await authorizePatientAccess(req.user, patientId))) return;
 
         const records = await prisma.medicalRecord.findMany({
             where: { patientId },
@@ -146,6 +141,7 @@ export const getMedicalRecordById = async (req, res) => {
         if (!record) {
             return res.status(404).json({ message: "Medical record not found" });
         }
+        if (sendIfDenied(res, await authorizePatientAccess(req.user, record.patientId))) return;
 
         res.json({ record });
     } catch (error) {
@@ -179,6 +175,10 @@ export const addAllergy = async (req, res) => {
         if (!targetPatientId) {
             return res.status(400).json({ message: "patientId is required" });
         }
+        if (req.user.role !== "PATIENT") {
+            // Doctors may only write to patients under their care; admins anywhere.
+            if (sendIfDenied(res, await authorizePatientAccess(req.user, targetPatientId, { requireApprovedDoctor: true }))) return;
+        }
 
         const allergy = await prisma.allergy.create({
             data: {
@@ -202,6 +202,7 @@ export const addAllergy = async (req, res) => {
 export const getPatientAllergies = async (req, res) => {
     try {
         const { patientId } = req.params;
+        if (sendIfDenied(res, await authorizePatientAccess(req.user, patientId))) return;
 
         const allergies = await prisma.allergy.findMany({
             where: { patientId },
@@ -219,6 +220,12 @@ export const getPatientAllergies = async (req, res) => {
 export const deleteAllergy = async (req, res) => {
     try {
         const { id } = req.params;
+
+        const allergy = await prisma.allergy.findUnique({ where: { id }, select: { patientId: true } });
+        if (!allergy) {
+            return res.status(404).json({ message: "Allergy not found" });
+        }
+        if (sendIfDenied(res, await authorizePatientAccess(req.user, allergy.patientId, { requireApprovedDoctor: true }))) return;
 
         await prisma.allergy.delete({ where: { id } });
 
@@ -243,6 +250,7 @@ export const createPrescription = async (req, res) => {
         if (!doctor) {
             return res.status(403).json({ message: "Only doctors can issue prescriptions" });
         }
+        if (sendIfDenied(res, decideClinicalWriter({ role: "DOCTOR", doctorId: doctor.id, doctorApproved: doctor.isApproved }))) return;
 
         const { patientId, appointmentId, medications, diagnosis, notes, validUntil } = req.body;
 
@@ -307,6 +315,7 @@ export const createPrescription = async (req, res) => {
 export const getPatientPrescriptions = async (req, res) => {
     try {
         const { patientId } = req.params;
+        if (sendIfDenied(res, await authorizePatientAccess(req.user, patientId))) return;
 
         const prescriptions = await prisma.prescription.findMany({
             where: { patientId },

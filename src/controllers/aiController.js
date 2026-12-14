@@ -1,6 +1,8 @@
 import { getAIClinicalRecommendations } from "../services/aiRecommendationService.js";
 import { calculatePatientRiskScore } from "../services/riskScoringService.js";
 import { prisma } from "../config/db.js";
+import { authorizePatientAccess, resolveActor, decideClinicalWriter, sendIfDenied } from "../services/accessControl.js";
+import { ageOnDate } from "../services/riskScoringService.js";
 
 /**
  * AI & Clinical Decision Support Controller
@@ -20,6 +22,18 @@ export const getMedicationRecommendations = async (req, res) => {
             return res.status(400).json({ message: "diagnosis is required" });
         }
 
+        // Decision support is for verified clinicians only. When a patient is
+        // named, the doctor must also have a care relationship with them,
+        // because the response reveals that patient's allergies.
+        if (patientId) {
+            if (sendIfDenied(res, await authorizePatientAccess(req.user, patientId, { requireApprovedDoctor: true }))) return;
+            if (req.user.role === "PATIENT") {
+                return res.status(403).json({ message: "Only doctors or administrators may request medication recommendations" });
+            }
+        } else if (sendIfDenied(res, decideClinicalWriter(await resolveActor(req.user)))) {
+            return;
+        }
+
         let resolvedAge = patientAge;
         let resolvedGender = patientGender;
 
@@ -28,7 +42,7 @@ export const getMedicationRecommendations = async (req, res) => {
             const patient = await prisma.patient.findUnique({ where: { id: patientId } });
             if (patient) {
                 if (!resolvedAge && patient.dateOfBirth) {
-                    resolvedAge = new Date().getFullYear() - new Date(patient.dateOfBirth).getFullYear();
+                    resolvedAge = ageOnDate(patient.dateOfBirth);
                 }
                 if (!resolvedGender && patient.gender) {
                     resolvedGender = patient.gender;
@@ -61,6 +75,8 @@ export const evaluatePatientRisk = async (req, res) => {
         if (!patientId) {
             return res.status(400).json({ message: "patientId is required" });
         }
+        // Patients: self only. Doctors: care relationship. Admins: any.
+        if (sendIfDenied(res, await authorizePatientAccess(req.user, patientId))) return;
 
         const riskData = await calculatePatientRiskScore(patientId, severity);
 
