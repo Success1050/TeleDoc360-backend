@@ -24,7 +24,7 @@ export const calculatePatientRiskScore = async (patientId, currentSeverity = "ME
             }
         });
 
-        if (!patient) return 20.0; // Default baseline risk
+        if (!patient) return { riskScore: 20.0, classification: "LOW", breakdown: {}, defaulted: true }; // Default baseline risk
 
         // 1. Age Factor (Extreme ages have elevated clinical risk)
         let ageFactor = 30;
